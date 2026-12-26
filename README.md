@@ -14,7 +14,7 @@ Fault-tolerant CAN is not the common high-speed CAN. It runs at 125 kbit/s at mo
 |---|---|
 | [`Kicad/`](Kicad/) | Board v2.0 for KiCad 10: schematic, board, pictures, and the gerbers, parts list and drawings in `fabrication/` |
 | [`Eagle/`](Eagle/) | The original Eagle design (2015), unchanged. `kicad-import-2025/` is its automatic KiCad import |
-| [`STM32F105/`](STM32F105/) | Firmware (STM32CubeMX, SW4STM32) |
+| [`STM32F105/`](STM32F105/) | Firmware (STM32CubeMX, SW4STM32, or `make`) |
 
 ## Board v2.0
 
@@ -52,18 +52,9 @@ J1 is for **12 V systems only**. The CAN chip needs its 12 V pin connected to wo
 | The USB data lines had no surge protection | USBLC6-2SC6 |
 | The processor's six supply pins shared five capacitors | One for each pin, and an extra 1 uF at VDDA |
 
-Also changed: mini-USB to USB-C, a resettable fuse for the soldered one, smaller inductors, a 3.3 V regulator that needs no large electrolytic, a power LED, and a CAN LED on PC13, the pin the firmware already toggles.
+Also changed: mini-USB to USB-C, a resettable fuse for the soldered one, smaller inductors, a 3.3 V regulator that needs no large electrolytic, a power LED, and a CAN LED on PC13, the pin the firmware toggles.
 
-### Firmware notes
-
-The firmware was not changed. As it stands it does not reach the CAN bus or the USB port yet:
-
-- `MX_USB_DEVICE_Init()` is commented out in `main.c`, so data only comes out of the serial header (J4, 115200 baud). USB-C gives power.
-- Nothing calls `TJA1055_NormalMode()`, so the transceiver stays in standby.
-- CAN runs in `CAN_MODE_SILENT_LOOPBACK`, at 250 kbit/s. The transceiver allows 125 kbit/s at most.
-- For the CAN LED, PC13 needs its clock switched on and an output setting. The LED lights when the pin is low.
-
-The STM32F105 senses USB power on PA9, which is also the serial TX pin. Close solder jumper **JP1** to connect USB power to PA9, but only with firmware that does not use PA9 for serial.
+Leave solder jumper **JP1** open. It joins 5 V from the USB cable to PA9, which this firmware drives as the serial TX pin.
 
 ### Before you order
 
@@ -72,6 +63,44 @@ The STM32F105 senses USB power on PA9, which is also the serial TX pin. Close so
 - C1 and C2 (10 pF) suit a crystal with a 9 pF load. Another crystal needs other values.
 - R1 and R2 (5.6k) suit a node on an existing bus. All nodes together should come to about 100 ohm per line, so a small test bus needs lower values, down to 500 ohm.
 - If a factory places the parts, check the rotation of every chip and diode in its preview.
+
+## Firmware
+
+> The firmware runs on a simulated STM32F105 but **has not run on a real board yet**.
+
+The adapter shows up as a serial port (USB CDC, ID `0483:5740`): `COMx` on Windows 10 and later, `/dev/ttyACMx` on Linux, `/dev/cu.usbmodem...` on macOS. No driver is needed. The baud rate you pick there has no effect.
+
+It speaks the CANHacker / Lawicel ASCII protocol, also called slcan, so CANHacker, python-can and Linux `slcand` can use it:
+
+```python
+import can
+bus = can.Bus(interface="slcan", channel="/dev/ttyACM0", bitrate=125000)
+bus.send(can.Message(arbitration_id=0x123, data=[0x11, 0x22], is_extended_id=False))
+print(bus.recv(1))
+```
+
+Each command ends with CR. The answer is CR, or BELL (0x07) if the command was refused.
+
+| Command | Meaning |
+|---|---|
+| `S4` | Bus speed, set before opening: `S1` 20, `S2` 50, `S3` 100, `S4` 125 (default), `S9` 83.3 kbit/s. Others are refused, since the TJA1055 cannot run at them |
+| `O`, `L`, `C` | Open, open to listen only, close |
+| `t1232AABB` | Send a frame: ID in 3 digits, length, data. `T` takes a 29-bit ID in 8 digits. `r` and `R` send remote frames |
+| `Z1`, `Z0` | Add a time in ms (4 digits, 0 to 59999) to received frames, or not. `Z` alone switches over |
+| `F` | Status in 2 hex digits, see below |
+| `V`, `v`, `N` | Versions and serial number |
+
+Received frames arrive in the same form as the ones you send. The CAN chip stays in standby until the bus is opened.
+
+`F` answers `F00` when all is well. The bits: `01` received frames were dropped, `02` send queue full, `04` many errors, `08` a received frame was lost, `10` CANH or CANL is broken or shorted, `20` error passive, `80` the last frame failed or the bus is off.
+
+The serial header J4 (115200 baud, 3.3 V) takes the same commands, but only while no computer uses the USB port. The STM32F105 senses USB power on PA9, the serial TX pin, and cannot switch that off, so every byte sent there would drop the USB connection.
+
+### Building
+
+`make` in `STM32F105/` builds `build/STM32F105.hex` and `.bin` with `arm-none-eabi-gcc`, and `make flash` writes it through an ST-Link on J2. The SW4STM32 project builds the same files.
+
+If you generate code from `STM32F105.ioc` again, keep the changes in `Src/usbd_conf.c` and the device class in `Src/usbd_desc.c`. They sit outside the blocks that CubeMX leaves alone.
 
 ## Credits
 

@@ -26,4 +26,6 @@ void TJA1055_GotoSleepMode(TJA1055_HandleTypeDef *tja1055);
 
 void TJA1055_PoweronStanbyMode(TJA1055_HandleTypeDef *tja1055);
 
+uint8_t TJA1055_HasWireFault(TJA1055_HandleTypeDef *tja1055);
+
 #endif

@@ -44,6 +44,7 @@
 PCD_HandleTypeDef hpcd_USB_OTG_FS;
 
 /* USER CODE BEGIN 0 */
+#include "host_port.h"
 /* USER CODE END 0 */
 
 /* Private function prototypes -----------------------------------------------*/
@@ -164,6 +165,7 @@ void HAL_PCD_ResetCallback(PCD_HandleTypeDef *hpcd)
   
   /*Reset Device*/
   USBD_LL_Reset(hpcd->pData);
+  HostPort_UsbBusActive(true);
 }
 
 /**
@@ -175,10 +177,16 @@ void HAL_PCD_ResetCallback(PCD_HandleTypeDef *hpcd)
 void HAL_PCD_SuspendCallback(PCD_HandleTypeDef *hpcd)
 {
   /* Inform USB library that core enters in suspend Mode */
-  USBD_LL_Suspend(hpcd->pData);
+  /* Only once: it saves the state to go back to, and a second call would save
+     "suspended" over it. */
+  if (((USBD_HandleTypeDef *)hpcd->pData)->dev_state != USBD_STATE_SUSPENDED)
+  {
+    USBD_LL_Suspend(hpcd->pData);
+  }
+  HostPort_UsbBusActive(false);
   /*Enter in STOP mode */
   /* USER CODE BEGIN 2 */  
-  __HAL_PCD_GATE_PHYCLOCK(hpcd);
+  /* The PHY clock keeps running, as nothing would switch it on again. */
   if (hpcd->Init.low_power_enable)
   {
     /* Set SLEEPDEEP bit and SleepOnExit of Cortex System Control Register */
@@ -197,7 +205,11 @@ void HAL_PCD_ResumeCallback(PCD_HandleTypeDef *hpcd)
 {
   /* USER CODE BEGIN 3 */
   /* USER CODE END 3 */
-  USBD_LL_Resume(hpcd->pData);
+  if (((USBD_HandleTypeDef *)hpcd->pData)->dev_state == USBD_STATE_SUSPENDED)
+  {
+    USBD_LL_Resume(hpcd->pData);
+    HostPort_UsbBusActive(true);
+  }
   
 }
 
@@ -260,7 +272,7 @@ USBD_StatusTypeDef  USBD_LL_Init (USBD_HandleTypeDef *pdev)
   pdev->pData = &hpcd_USB_OTG_FS;
   
   hpcd_USB_OTG_FS.Instance = USB_OTG_FS;
-  hpcd_USB_OTG_FS.Init.dev_endpoints = 7;
+  hpcd_USB_OTG_FS.Init.dev_endpoints = 4;
   hpcd_USB_OTG_FS.Init.speed = PCD_SPEED_FULL;
   hpcd_USB_OTG_FS.Init.ep0_mps = DEP0CTL_MPS_64;
   hpcd_USB_OTG_FS.Init.Sof_enable = DISABLE;
@@ -489,7 +501,7 @@ void *USBD_static_malloc(uint32_t size)
   */
 void USBD_static_free(void *p)
 {
-  free(p);
+  /* The memory above is static: free() would corrupt the heap. */
 }
 
 /**
