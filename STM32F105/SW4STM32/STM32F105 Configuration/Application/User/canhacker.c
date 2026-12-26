@@ -1,295 +1,226 @@
 #include "canhacker.h"
-#include "stm32f1xx_hal.h"
-#include <string.h>
 #include <ctype.h>
+#include <string.h>
 #include "utils.h"
 
 void CanHacker_Init(CanHacker_HandleTypeDef *canhacker) {
-    canhacker->timestamp = CANHACKER_TIMESTAMP_DISABLED;
+    canhacker->channel = CANHACKER_CLOSED;
+    canhacker->timestamp = false;
 }
 
-__weak void CanHacker_ErrorCallback(CanHacker_HandleTypeDef *canhacker, char *message) {
-
-}
-
-__weak void CanHacker_CanTxMsgReadyCallback(CanHacker_HandleTypeDef *canhacker, CanTxMsgTypeDef *txMsg) {
-
-}
-
-__weak void CanHacker_UartMsgReadyCallback(CanHacker_HandleTypeDef *canhacker, uint8_t *line) {
-
-}
-
-__weak uint32_t CanHacker_GetTimestampCallback(CanHacker_HandleTypeDef *canhacker) {
-    return 0;
-}
-
-__weak void CanHacker_StartTimerCallback(CanHacker_HandleTypeDef *canhacker) {
-}
-
-__weak void CanHacker_StopTimerCallback(CanHacker_HandleTypeDef *canhacker) {
-}
-
-void CanHacker_ExecGetSWVersion(CanHacker_HandleTypeDef *canhacker) {
-    uint8_t str[7];
-    str[0] = CANHACKER_GET_SW_VERSION;
-    str[1] = nibble2ascii(CANHACKER_SW_VER_MAJOR >> 4);
-    str[2] = nibble2ascii(CANHACKER_SW_VER_MAJOR);
-    str[3] = nibble2ascii(CANHACKER_SW_VER_MINOR >> 4);
-    str[4] = nibble2ascii(CANHACKER_SW_VER_MINOR);
-    str[5] = CANHACKER_CR;
-    str[6] = '\0';
-    CanHacker_UartMsgReadyCallback(canhacker, str);
-}
-
-void CanHacker_ExecGetVersion(CanHacker_HandleTypeDef *canhacker) {
-    uint8_t str[7];
-    str[0] = CANHACKER_GET_VERSION;
-    str[1] = nibble2ascii(CANHACKER_HW_VER >> 4);
-    str[2] = nibble2ascii(CANHACKER_HW_VER);
-    str[3] = nibble2ascii(CANHACKER_SW_VER >> 4);
-    str[4] = nibble2ascii(CANHACKER_SW_VER);
-    str[5] = CANHACKER_CR;
-    str[6] = '\0';
-    CanHacker_UartMsgReadyCallback(canhacker, str);
-}
-
-void CanHacker_ExecGetSerial(CanHacker_HandleTypeDef *canhacker) {
-    uint8_t str[7];
-    str[0] = CANHACKER_GET_SERIAL;
-    memcpy(str+1, CANHACKER_SERIAL, strlen(CANHACKER_SERIAL));
-    str[5] = CANHACKER_CR;
-    str[6] = '\0';
-    CanHacker_UartMsgReadyCallback(canhacker, str);
-}
-
-void CanHacker_ExecTransmitR11bit(CanHacker_HandleTypeDef *canhacker, uint8_t *str) {
-
-    const int idOffset = 1;
-    const int dlcOffset = 4;
-
-
-    uint8_t cmd_len = strlen((char *)str); // get command length
-
-    if (cmd_len != 5) {   // check valid cmd length
-        CanHacker_ErrorCallback(canhacker, "Error: unexpected command length");
-        return;
-    }
-
-    CanTxMsgTypeDef CAN_tx_msg;
-
-    CAN_tx_msg.RTR = CAN_RTR_REMOTE;
-    CAN_tx_msg.IDE = CAN_ID_STD;
-    // store ID
-    CAN_tx_msg.StdId = ascii2byte(str[idOffset]) << 8 | ascii2byte(str[idOffset+1]) << 4 | ascii2byte(str[idOffset+2]);
-
-    // store data length
-    //CAN_tx_msg.DLC = ascii2byte(str[dlcOffset]);
-    CAN_tx_msg.DLC = str[dlcOffset] & 0x0F;
-    // check number of data bytes supplied against data lenght byte
-    if (CAN_tx_msg.DLC != ((cmd_len - 5) / 2)) {
-        char message[80];
-        sprintf(message, "Invalid DLC: %d and %d", (int)CAN_tx_msg.DLC, (int)((cmd_len - 5) / 2));
-        CanHacker_ErrorCallback(canhacker, message);
-        return;
-    }
-
-    // check for valid length
-    if (CAN_tx_msg.DLC > 8) {
-        CanHacker_ErrorCallback(canhacker, "DLC > 8");
-        return;
-    }
-
-    CanHacker_CanTxMsgReadyCallback(canhacker, &CAN_tx_msg);
-}
-
-void CanHacker_ExecTransmit11bit(CanHacker_HandleTypeDef *canhacker, uint8_t *str) {
-
-    const int idOffset = 1;
-    const int dataOffset = 5;
-    const int dlcOffset = 4;
-
-
-    uint8_t cmd_len = strlen((char *)str); // get command length
-
-    if ((cmd_len < 5) || (cmd_len > 21)) {   // check valid cmd length
-        CanHacker_ErrorCallback(canhacker, "Error: unexpected command length");
-        return;
-    }
-
-    uint8_t *cmd_buf_pntr2 = &(*str);    // point to start of received string
-    cmd_buf_pntr2++;     // skip command identifier
-    // check if all chars are valid hex chars
-    while (*cmd_buf_pntr2) {
-        if (!isxdigit (*cmd_buf_pntr2)) {
-            CanHacker_ErrorCallback(canhacker, "Error: unexpected command data character");
-            return;
-        }
-        ++cmd_buf_pntr2;
-    }
-
-    CanTxMsgTypeDef CAN_tx_msg;
-
-    CAN_tx_msg.RTR = CAN_RTR_DATA;   // no remote transmission request
-    CAN_tx_msg.IDE = CAN_ID_STD;
-    // store ID
-    CAN_tx_msg.StdId = ascii2byte(str[idOffset]) << 8 | ascii2byte(str[idOffset+1]) << 4 | ascii2byte(str[idOffset+2]);
-
-    // store data length
-    //CAN_tx_msg.DLC = ascii2byte(str[dlcOffset]);
-    CAN_tx_msg.DLC = str[dlcOffset] & 0x0F;
-    // check number of data bytes supplied against data lenght byte
-    if (CAN_tx_msg.DLC != ((cmd_len - 5) / 2)) {
-        char message[80];
-        sprintf(message, "Invalid DLC: %d and %d", (int)CAN_tx_msg.DLC, (int)((cmd_len - 5) / 2));
-        CanHacker_ErrorCallback(canhacker, message);
-        return;
-    }
-
-    // check for valid length
-    if (CAN_tx_msg.DLC > 8) {
-        CanHacker_ErrorCallback(canhacker, "DLC > 8");
-        return;
-    }
-
+static char *putHex(char *out, uint32_t value, int digits) {
     int i;
-    for (i = 0; i < CAN_tx_msg.DLC; i++) {
-        CAN_tx_msg.Data[i] = (ascii2byte(str[dataOffset+i*2]) << 4) + ascii2byte(str[dataOffset+i*2+1]);
+    for (i = digits - 1; i >= 0; i--) {
+        out[i] = nibble2ascii(value);
+        value >>= 4;
     }
-
-    CanHacker_CanTxMsgReadyCallback(canhacker, &CAN_tx_msg);
+    return out + digits;
 }
 
-void CanHacker_ExecTimestamp(CanHacker_HandleTypeDef *canhacker) {
-    switch (canhacker->timestamp) {
-        case CANHACKER_TIMESTAMP_DISABLED:
-            canhacker->timestamp = CANHACKER_TIMESTAMP_ENABLED;
-            break;
-        case CANHACKER_TIMESTAMP_ENABLED:
-            canhacker->timestamp = CANHACKER_TIMESTAMP_DISABLED;
-            break;
-    }
-
-}
-
-void CanHacker_ExecOpen(CanHacker_HandleTypeDef *canhacker) {
-    if (canhacker->timestamp == CANHACKER_TIMESTAMP_ENABLED) {
-        CanHacker_StartTimerCallback(canhacker);
-    }
-}
-
-void CanHacker_ExecClose(CanHacker_HandleTypeDef *canhacker) {
-    if (canhacker->timestamp == CANHACKER_TIMESTAMP_ENABLED) {
-        CanHacker_StopTimerCallback(canhacker);
-    }
-}
-
-void CanHacker_ExecSetBitrate(CanHacker_HandleTypeDef *canhacker, uint8_t *str) {
-    if (strlen((char *)str) != 2) {
-        CanHacker_ErrorCallback(canhacker, "Length of SetBitrate command must be 2");
-    }
-
-    if (str[1] != '4') {
-        CanHacker_ErrorCallback(canhacker, "Only S4 (125kbps) is upported");
-    }
-}
-
-void CanHacker_Receive_Cmd(CanHacker_HandleTypeDef *canhacker, uint8_t *cmd_buf)
-{
-    char firstChar = *cmd_buf;
-
-    switch (firstChar) {
-        // get serial number
-        case CANHACKER_GET_SERIAL: {
-            CanHacker_ExecGetSerial(canhacker);
-            return;
+/* Reads exactly that many digits. */
+static bool getHex(const char *in, int digits, uint32_t *value) {
+    *value = 0;
+    while (digits-- > 0) {
+        if (!isxdigit((unsigned char)*in)) {
+            return false;
         }
+        *value = *value << 4 | ascii2byte(*in++);
+    }
+    return true;
+}
 
-        // get hard- and software version
-        case CANHACKER_GET_VERSION: {
-            CanHacker_ExecGetVersion(canhacker);
-            return;
-        }
+static void answer(CanHacker_HandleTypeDef *canhacker, char *text, char *end) {
+    *end++ = CANHACKER_CR;
+    CanHacker_HostMsgReadyCallback(canhacker, text, end - text);
+}
 
-        // get only software version
-        case CANHACKER_GET_SW_VERSION: {
-            CanHacker_ExecGetSWVersion(canhacker);
-            return;
+static CanHacker_ResultTypeDef execGetSWVersion(CanHacker_HandleTypeDef *canhacker) {
+    char text[6] = { CANHACKER_GET_SW_VERSION };
+    char *end = putHex(text + 1, CANHACKER_SW_VER_MAJOR, 2);
+    answer(canhacker, text, putHex(end, CANHACKER_SW_VER_MINOR, 2));
+    return CANHACKER_DONE;
+}
+
+static CanHacker_ResultTypeDef execGetVersion(CanHacker_HandleTypeDef *canhacker) {
+    char text[6] = { CANHACKER_GET_VERSION };
+    char *end = putHex(text + 1, CANHACKER_HW_VER, 2);
+    answer(canhacker, text, putHex(end, CANHACKER_SW_VER, 2));
+    return CANHACKER_DONE;
+}
+
+static CanHacker_ResultTypeDef execGetSerial(CanHacker_HandleTypeDef *canhacker) {
+    char text[6] = { CANHACKER_GET_SERIAL };
+    memcpy(text + 1, CANHACKER_SERIAL, 4);
+    answer(canhacker, text, text + 5);
+    return CANHACKER_DONE;
+}
+
+static CanHacker_ResultTypeDef execReadStatus(CanHacker_HandleTypeDef *canhacker) {
+    char text[4] = { CANHACKER_READ_STATUS };
+    answer(canhacker, text, putHex(text + 1, CanBus_ReadStatus(), 2));
+    return CANHACKER_DONE;
+}
+
+static CanHacker_ResultTypeDef confirm(CanHacker_HandleTypeDef *canhacker) {
+    char text[1];
+    answer(canhacker, text, text);
+    return CANHACKER_DONE;
+}
+
+static CanHacker_ResultTypeDef execTransmit(CanHacker_HandleTypeDef *canhacker, const char *cmd) {
+    CanBus_Frame frame = { 0 };
+    int idDigits;
+    uint32_t value;
+    int i;
+
+    if (canhacker->channel != CANHACKER_OPEN) {
+        return CANHACKER_REFUSED;
+    }
+
+    frame.extended = cmd[0] == CANHACKER_SEND_29BIT_ID || cmd[0] == CANHACKER_SEND_R29BIT_ID;
+    frame.remote = cmd[0] == CANHACKER_SEND_R11BIT_ID || cmd[0] == CANHACKER_SEND_R29BIT_ID;
+    idDigits = frame.extended ? 8 : 3;
+    cmd++;
+
+    if (!getHex(cmd, idDigits, &frame.id) || frame.id > (frame.extended ? 0x1FFFFFFF : 0x7FF)) {
+        return CANHACKER_REFUSED;
+    }
+    cmd += idDigits;
+
+    if (!getHex(cmd, 1, &value) || value > 8) {
+        return CANHACKER_REFUSED;
+    }
+    frame.dlc = value;
+    cmd++;
+
+    // a remote frame has a length but carries no data
+    for (i = 0; !frame.remote && i < frame.dlc; i++) {
+        if (!getHex(cmd, 2, &value)) {
+            return CANHACKER_REFUSED;
         }
+        frame.data[i] = value;
+        cmd += 2;
+    }
+    if (*cmd != '\0') {
+        return CANHACKER_REFUSED;
+    }
+
+    return CanBus_Send(&frame) ? confirm(canhacker) : CANHACKER_QUEUE_FULL;
+}
+
+static CanHacker_ResultTypeDef execTimestamp(CanHacker_HandleTypeDef *canhacker, const char *cmd) {
+    if (strcmp(cmd, "Z") == 0) {
+        canhacker->timestamp = !canhacker->timestamp;
+    } else if (strcmp(cmd, "Z0") == 0 || strcmp(cmd, "Z1") == 0) {
+        canhacker->timestamp = cmd[1] == '1';
+    } else {
+        return CANHACKER_REFUSED;
+    }
+    return confirm(canhacker);
+}
+
+static CanHacker_ResultTypeDef execOpen(CanHacker_HandleTypeDef *canhacker, CanHacker_ChannelTypeDef channel) {
+    // Opening it twice does no harm, and python-can does so. Changing the mode
+    // needs a close first.
+    if (canhacker->channel == CANHACKER_CLOSED) {
+        if (!CanBus_Open(channel == CANHACKER_OPEN_LISTEN_ONLY)) {
+            return CANHACKER_REFUSED;
+        }
+        canhacker->channel = channel;
+    }
+    return canhacker->channel == channel ? confirm(canhacker) : CANHACKER_REFUSED;
+}
+
+static CanHacker_ResultTypeDef execClose(CanHacker_HandleTypeDef *canhacker) {
+    CanHacker_Close(canhacker);
+    return confirm(canhacker);
+}
+
+static CanHacker_ResultTypeDef execSetBitrate(CanHacker_HandleTypeDef *canhacker, const char *cmd) {
+    if (canhacker->channel != CANHACKER_CLOSED || strlen(cmd) != 2 || !CanBus_SetBitrate(cmd[1])) {
+        return CANHACKER_REFUSED;
+    }
+    return confirm(canhacker);
+}
+
+static CanHacker_ResultTypeDef execute(CanHacker_HandleTypeDef *canhacker, const char *cmd) {
+    switch (cmd[0]) {
+        case CANHACKER_GET_SERIAL:
+            return execGetSerial(canhacker);
+
+        case CANHACKER_GET_VERSION:
+            return execGetVersion(canhacker);
+
+        case CANHACKER_GET_SW_VERSION:
+            return execGetSWVersion(canhacker);
+
+        case CANHACKER_READ_STATUS:
+            return execReadStatus(canhacker);
 
         case CANHACKER_SEND_11BIT_ID:
-            CanHacker_ExecTransmit11bit(canhacker, cmd_buf);
-            return;
-
+        case CANHACKER_SEND_29BIT_ID:
         case CANHACKER_SEND_R11BIT_ID:
-            CanHacker_ExecTransmitR11bit(canhacker, cmd_buf);
-            return;
+        case CANHACKER_SEND_R29BIT_ID:
+            return execTransmit(canhacker, cmd);
 
         case CANHACKER_TIME_STAMP:
-            CanHacker_ExecTimestamp(canhacker);
-            return;
+            return execTimestamp(canhacker, cmd);
 
         case CANHACKER_OPEN_CAN_CHAN:
-            CanHacker_ExecOpen(canhacker);
-            return;
+            return execOpen(canhacker, CANHACKER_OPEN);
+
+        case CANHACKER_LISTEN_ONLY:
+            return execOpen(canhacker, CANHACKER_OPEN_LISTEN_ONLY);
 
         case CANHACKER_CLOSE_CAN_CHAN:
-            CanHacker_ExecClose(canhacker);
-            return;
+            return execClose(canhacker);
 
         case CANHACKER_SET_BITRATE:
-            CanHacker_ExecSetBitrate(canhacker, cmd_buf);
-            return;
+            return execSetBitrate(canhacker, cmd);
 
-            // end with error on unknown commands
         default:
-            CanHacker_ErrorCallback(canhacker, "Unexpected command");
-            return;
+            return CANHACKER_REFUSED;
     }
-
-    return CanHacker_ErrorCallback(canhacker, "Should never reach this section");
 }
 
-
-
-void CanHacker_CanRxMsgToString(CanHacker_HandleTypeDef *canhacker, CanRxMsgTypeDef *msg, uint8_t *str) {
-    if (msg->RTR == CAN_RTR_DATA) {
-        str[0] = CANHACKER_SEND_11BIT_ID;
-    } else {
-        str[0] = CANHACKER_SEND_R11BIT_ID;
+CanHacker_ResultTypeDef CanHacker_Receive_Cmd(CanHacker_HandleTypeDef *canhacker, const char *cmd) {
+    CanHacker_ResultTypeDef result = execute(canhacker, cmd);
+    if (result == CANHACKER_REFUSED) {
+        CanHacker_Refuse(canhacker);
     }
+    return result;
+}
+
+void CanHacker_Refuse(CanHacker_HandleTypeDef *canhacker) {
+    const char bell = CANHACKER_ERROR;
+    CanHacker_HostMsgReadyCallback(canhacker, &bell, 1);
+}
+
+void CanHacker_Receive_CanMsg(CanHacker_HandleTypeDef *canhacker, const CanBus_Frame *frame) {
+    char text[CANHACKER_CMD_MAX_LENGTH];
+    char *end = text;
     int i;
-    uint32_t id = msg->StdId;
-    for(i=3; i>=1; i--) {
-        str[i] = nibble2ascii(id);
-        id >>= 4;
-    }
-    str[4] = nibble2ascii(msg->DLC);
 
-    int length = 5;
-    if (msg->RTR == CAN_RTR_DATA) {
-        for (i=0; i<msg->DLC; i++) {
-            uint8_t byte = msg->Data[i];
-            str[5+i*2] = nibble2ascii(byte >> 4);
-            str[5+i*2+1] = nibble2ascii(byte);
-        }
-        length += msg->DLC * 2;
+    if (frame->extended) {
+        *end++ = frame->remote ? CANHACKER_SEND_R29BIT_ID : CANHACKER_SEND_29BIT_ID;
+        end = putHex(end, frame->id, 8);
+    } else {
+        *end++ = frame->remote ? CANHACKER_SEND_R11BIT_ID : CANHACKER_SEND_11BIT_ID;
+        end = putHex(end, frame->id, 3);
+    }
+    end = putHex(end, frame->dlc, 1);
+    for (i = 0; !frame->remote && i < frame->dlc; i++) {
+        end = putHex(end, frame->data[i], 2);
     }
     if (canhacker->timestamp) {
-        uint32_t timestamp = CanHacker_GetTimestampCallback(canhacker);
-        for(i=3; i>=0; i--) {
-            str[length + i] = nibble2ascii(timestamp);
-            timestamp >>= 4;
-        }
-        length += 4;
+        end = putHex(end, frame->timestamp, 4);
     }
-    str[length] = CANHACKER_CR;
-    str[length+1] = '\0';
+    answer(canhacker, text, end);
 }
 
-void CanHacker_Receive_CanMsg(CanHacker_HandleTypeDef *canhacker, CanRxMsgTypeDef *msg) {
-
-    uint8_t str[CANHACKER_CMD_MAX_LENGTH];
-    CanHacker_CanRxMsgToString(canhacker, msg, str);
-    CanHacker_UartMsgReadyCallback(canhacker, str);
+void CanHacker_Close(CanHacker_HandleTypeDef *canhacker) {
+    if (canhacker->channel != CANHACKER_CLOSED) {
+        CanBus_Close();
+        canhacker->channel = CANHACKER_CLOSED;
+    }
 }

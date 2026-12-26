@@ -1,15 +1,20 @@
 #ifndef _CANHACKER_H
 #define _CANHACKER_H
 
+#include <stdbool.h>
 #include <stdint.h>
-#include "stm32f1xx_hal.h"
+#include "can_bus.h"
 
-#define CANHACKER_CMD_MAX_LENGTH 26
+/* The CANHacker / Lawicel ASCII protocol, also called slcan. Each command ends
+ * with CR. The answer is CR, with the requested data in front of it, or BELL if
+ * the command was refused. */
+
+#define CANHACKER_CMD_MAX_LENGTH 32     // T, 8 ID digits, DLC, 16 data digits, 4 time digits, CR
 
 #define CANHACKER_HW_VER        0x10      // hardware version
-#define CANHACKER_SW_VER        0x10      // software version
+#define CANHACKER_SW_VER        0x11      // software version
 #define CANHACKER_SW_VER_MAJOR  0x01    // software major version
-#define CANHACKER_SW_VER_MINOR  0x07    // software minor version
+#define CANHACKER_SW_VER_MINOR  0x08    // software minor version
 #define CANHACKER_SERIAL        "0001"    // device serial number
 #define CANHACKER_CR 13
 #define CANHACKER_ERROR 7
@@ -34,28 +39,40 @@
 #define CANHACKER_WRITE_REG       'W'   // write register content to SJA1000
 #define CANHACKER_LISTEN_ONLY     'L' // switch to listen only mode
 
-#define TIME_STAMP_TICK 1000    // microseconds
+typedef enum
+{
+    CANHACKER_CLOSED,
+    CANHACKER_OPEN,
+    CANHACKER_OPEN_LISTEN_ONLY,
+} CanHacker_ChannelTypeDef;
 
 typedef enum
 {
-    CANHACKER_TIMESTAMP_DISABLED = 0x00,
-    CANHACKER_TIMESTAMP_ENABLED  = 0x01,
-
-} CanHacker_TimestampTypeDef;
+    CANHACKER_DONE,
+    CANHACKER_REFUSED,
+    CANHACKER_QUEUE_FULL,   // nothing was sent, the same command may work later
+} CanHacker_ResultTypeDef;
 
 typedef struct
 {
-    CanHacker_TimestampTypeDef timestamp;
+    CanHacker_ChannelTypeDef channel;
+    bool timestamp;
 } CanHacker_HandleTypeDef;
 
 void CanHacker_Init(CanHacker_HandleTypeDef *canhacker);
-void CanHacker_Receive_Cmd(CanHacker_HandleTypeDef *canhacker, uint8_t *cmd_buf);
-void CanHacker_Receive_CanMsg(CanHacker_HandleTypeDef *canhacker, CanRxMsgTypeDef *msg);
-void CanHacker_ErrorCallback(CanHacker_HandleTypeDef *canhacker, char *message);
-void CanHacker_CanTxMsgReadyCallback(CanHacker_HandleTypeDef *canhacker, CanTxMsgTypeDef *txMsg);
-void CanHacker_UartMsgReadyCallback(CanHacker_HandleTypeDef *canhacker, uint8_t *line);
-uint32_t CanHacker_GetTimestampCallback(CanHacker_HandleTypeDef *canhacker);
-void CanHacker_StartTimerCallback(CanHacker_HandleTypeDef *canhacker);
-void CanHacker_StopTimerCallback(CanHacker_HandleTypeDef *canhacker);
+
+/* Runs one command, given without its CR, and sends the answer. The one command
+ * that is not answered is a frame that finds the queue full: the caller either
+ * tries it again or calls CanHacker_Refuse(). */
+CanHacker_ResultTypeDef CanHacker_Receive_Cmd(CanHacker_HandleTypeDef *canhacker, const char *cmd);
+void CanHacker_Refuse(CanHacker_HandleTypeDef *canhacker);
+
+void CanHacker_Receive_CanMsg(CanHacker_HandleTypeDef *canhacker, const CanBus_Frame *frame);
+
+/* Closes the channel without an answer. */
+void CanHacker_Close(CanHacker_HandleTypeDef *canhacker);
+
+/* To be provided by the application: sends text to the host. */
+void CanHacker_HostMsgReadyCallback(CanHacker_HandleTypeDef *canhacker, const char *text, uint8_t length);
 
 #endif

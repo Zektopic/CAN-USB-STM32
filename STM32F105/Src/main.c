@@ -36,9 +36,9 @@
 #include "usb_device.h"
 
 /* USER CODE BEGIN Includes */
-#include <string.h>
-#include <stdlib.h>
 #include "canhacker.h"
+#include "can_bus.h"
+#include "host_port.h"
 #include "tja1055.h"
 /* USER CODE END Includes */
 
@@ -52,42 +52,15 @@ DMA_HandleTypeDef hdma_usart1_tx;
 DMA_HandleTypeDef hdma_usart1_rx;
 
 osThreadId defaultTaskHandle;
-osThreadId uartRxDmaTaskHandle;
-osMessageQId uartTxQueueHandle;
-osMessageQId canRxQueueHandle;
-osMessageQId canTxQueueHandle;
 
 /* USER CODE BEGIN PV */
 /* Private variables ---------------------------------------------------------*/
-#define UART_RX_LINE_BUFFER 80
-int timer = 0;
-uint8_t uartLine[UART_RX_LINE_BUFFER];
-int uartLineIndex = 0;
-#define UART_RX_BUFFER 256
-
-CAN_HandleTypeDef hcan1;
-static CanTxMsgTypeDef        can1TxMessage;
-static CanRxMsgTypeDef        can1RxMessage;
-
 TJA1055_HandleTypeDef tja1055;
 CanHacker_HandleTypeDef hcanhacker;
 
-typedef struct
-{
-    uint8_t buffer[UART_RX_BUFFER];
-    uint8_t readed;
-    uint8_t filled;
-    int offset;
-} UART_DMA_RX_Buffer;
-
-#define UART_RX_BUFFERS_COUNT 2
-
-UART_DMA_RX_Buffer uartRxBuffer[UART_RX_BUFFERS_COUNT]= {
-    { .readed = 1, .filled = 0, .offset = 0 },
-    { .readed = 1, .filled = 0, .offset = 0 }
-};
-int currentUartRxBuffer = 0;
-int currentUartRxBufferToRead = 0;
+/* How long a frame to send waits for room in the queue before it is refused.
+ * The 32 frames in it take about 35 ms at 125 kbit/s and 215 ms at 20 kbit/s. */
+#define QUEUE_WAIT_MS 250
 
 /* USER CODE END PV */
 
@@ -99,16 +72,10 @@ static void MX_CAN1_Init(void);
 static void MX_TIM6_Init(void);
 static void MX_USART1_UART_Init(void);
 void StartDefaultTask(void const * argument);
-void StartUartRxDmaTask(void const * argument);
 
 /* USER CODE BEGIN PFP */
 /* Private function prototypes -----------------------------------------------*/
-void throwError(char *msg);
-
-void txUart();
-void txCan();
-void rxCan();
-void transmitErrorMessage(char *message);
+static void serveHost(void);
 /* USER CODE END PFP */
 
 /* USER CODE BEGIN 0 */
@@ -149,10 +116,7 @@ int main(void)
 
     CanHacker_Init(&hcanhacker);
 
-    hcan1.pTxMsg = &can1TxMessage;
-    hcan1.pRxMsg = &can1RxMessage;
-
-
+    // one filter that lets every frame through
     CAN_FilterConfTypeDef canFilterConfig;
     canFilterConfig.FilterNumber = 0;
     canFilterConfig.FilterMode = CAN_FILTERMODE_IDMASK;
@@ -165,6 +129,9 @@ int main(void)
     canFilterConfig.FilterActivation = ENABLE;
     canFilterConfig.BankNumber = 1;
     HAL_CAN_ConfigFilter(&hcan1, &canFilterConfig);
+
+    CanBus_Init(&tja1055);
+    HostPort_Init();
 
   /* USER CODE END 2 */
 
@@ -182,29 +149,12 @@ int main(void)
 
   /* Create the thread(s) */
   /* definition and creation of defaultTask */
-  osThreadDef(defaultTask, StartDefaultTask, osPriorityNormal, 0, 128);
+  osThreadDef(defaultTask, StartDefaultTask, osPriorityNormal, 0, 256);
   defaultTaskHandle = osThreadCreate(osThread(defaultTask), NULL);
-
-  /* definition and creation of uartRxDmaTask */
-  osThreadDef(uartRxDmaTask, StartUartRxDmaTask, osPriorityIdle, 0, 128);
-  uartRxDmaTaskHandle = osThreadCreate(osThread(uartRxDmaTask), NULL);
 
   /* USER CODE BEGIN RTOS_THREADS */
   /* add threads, ... */
   /* USER CODE END RTOS_THREADS */
-
-  /* Create the queue(s) */
-  /* definition and creation of uartTxQueue */
-  osMessageQDef(uartTxQueue, 16, int);
-  uartTxQueueHandle = osMessageCreate(osMessageQ(uartTxQueue), NULL);
-
-  /* definition and creation of canRxQueue */
-  osMessageQDef(canRxQueue, 16, int);
-  canRxQueueHandle = osMessageCreate(osMessageQ(canRxQueue), NULL);
-
-  /* definition and creation of canTxQueue */
-  osMessageQDef(canTxQueue, 16, int);
-  canTxQueueHandle = osMessageCreate(osMessageQ(canTxQueue), NULL);
 
   /* USER CODE BEGIN RTOS_QUEUES */
   /* add queues, ... */
@@ -266,8 +216,6 @@ void SystemClock_Config(void)
 
   HAL_SYSTICK_CLKSourceConfig(SYSTICK_CLKSOURCE_HCLK_DIV8);
 
-  __HAL_RCC_PLLI2S_ENABLE();
-
   /* SysTick_IRQn interrupt configuration */
   HAL_NVIC_SetPriority(SysTick_IRQn, 0, 0);
 }
@@ -277,17 +225,17 @@ void MX_CAN1_Init(void)
 {
 
   hcan1.Instance = CAN1;
-  hcan1.Init.Prescaler = 6;
-  hcan1.Init.Mode = CAN_MODE_SILENT_LOOPBACK;
-  hcan1.Init.SJW = CAN_SJW_1TQ;
-  hcan1.Init.BS1 = CAN_BS1_6TQ;
-  hcan1.Init.BS2 = CAN_BS2_5TQ;
+  hcan1.Init.Prescaler = 8;
+  hcan1.Init.Mode = CAN_MODE_NORMAL;
+  hcan1.Init.SJW = CAN_SJW_3TQ;
+  hcan1.Init.BS1 = CAN_BS1_14TQ;
+  hcan1.Init.BS2 = CAN_BS2_3TQ;
   hcan1.Init.TTCM = DISABLE;
-  hcan1.Init.ABOM = DISABLE;
+  hcan1.Init.ABOM = ENABLE;
   hcan1.Init.AWUM = DISABLE;
   hcan1.Init.NART = DISABLE;
   hcan1.Init.RFLM = DISABLE;
-  hcan1.Init.TXFP = DISABLE;
+  hcan1.Init.TXFP = ENABLE;
   HAL_CAN_Init(&hcan1);
 
 }
@@ -301,7 +249,7 @@ void MX_TIM6_Init(void)
   htim6.Instance = TIM6;
   htim6.Init.Prescaler = 35999;
   htim6.Init.CounterMode = TIM_COUNTERMODE_UP;
-  htim6.Init.Period = 60000;
+  htim6.Init.Period = 59999;
   HAL_TIM_Base_Init(&htim6);
 
   sMasterConfig.MasterOutputTrigger = TIM_TRGO_RESET;
@@ -355,9 +303,19 @@ void MX_GPIO_Init(void)
   GPIO_InitTypeDef GPIO_InitStruct;
 
   /* GPIO Ports Clock Enable */
+  __HAL_RCC_GPIOC_CLK_ENABLE();
   __HAL_RCC_GPIOD_CLK_ENABLE();
   __HAL_RCC_GPIOA_CLK_ENABLE();
   __HAL_RCC_GPIOB_CLK_ENABLE();
+
+  /*Configure GPIO pin Output Level */
+  HAL_GPIO_WritePin(LED_GPIO_Port, LED_Pin, GPIO_PIN_SET);
+
+  /*Configure GPIO pin : LED_Pin */
+  GPIO_InitStruct.Pin = LED_Pin;
+  GPIO_InitStruct.Mode = GPIO_MODE_OUTPUT_PP;
+  GPIO_InitStruct.Speed = GPIO_SPEED_LOW;
+  HAL_GPIO_Init(LED_GPIO_Port, &GPIO_InitStruct);
 
   /*Configure GPIO pins : TJA_EN_Pin TJA_STB_Pin */
   GPIO_InitStruct.Pin = TJA_EN_Pin|TJA_STB_Pin;
@@ -374,330 +332,71 @@ void MX_GPIO_Init(void)
 }
 
 /* USER CODE BEGIN 4 */
-/*void MX_CAN1_Init(void)
-{
-
-    hcan1.Instance = CAN1;
-    hcan1.Init.Prescaler = 6;
-    hcan1.Init.Mode = CAN_MODE_SILENT_LOOPBACK;
-    hcan1.Init.SJW = CAN_SJW_1TQ;
-    hcan1.Init.BS1 = CAN_BS1_6TQ;
-    hcan1.Init.BS2 = CAN_BS2_5TQ;
-    hcan1.Init.TTCM = DISABLE;
-    hcan1.Init.ABOM = DISABLE;
-    hcan1.Init.AWUM = DISABLE;
-    hcan1.Init.NART = DISABLE;
-    hcan1.Init.RFLM = DISABLE;
-    hcan1.Init.TXFP = DISABLE;
-    HAL_StatusTypeDef canInitResult = HAL_CAN_Init(&hcan1);
-
-
-
-    switch (canInitResult) {
-        case HAL_OK: break;
-        case HAL_ERROR:
-            throwError("MX_CAN1_Init: error");
-            break;
-        case HAL_BUSY:
-            throwError("MX_CAN1_Init: busy");
-            break;
-        case HAL_TIMEOUT:
-            throwError("MX_CAN1_Init: timeout");
-            break;
-    }
-}*/
-
-void throwError(char *msg)
-{
-    transmitErrorMessage(msg);
-    while(1) {
-        HAL_Delay(1000);
-    };
+void CanHacker_HostMsgReadyCallback(CanHacker_HandleTypeDef *canhacker, const char *text, uint8_t length) {
+    HostPort_Write((const uint8_t *)text, length);
 }
 
-void txUart() {
-    HAL_UART_StateTypeDef state = HAL_UART_GetState(&huart1);
+/* One round of work. Nothing in here waits, except opening and closing the bus. */
+static void serveHost(void) {
+    static char line[CANHACKER_CMD_MAX_LENGTH];
+    static uint8_t length;      // sizeof(line): too long, to be refused
+    static bool lineComplete;
+    static bool busStuck;       // the queue stayed full: refuse without waiting
+    static uint32_t waitingSince;
+    CanBus_Frame frame;
 
-    if (state == HAL_UART_STATE_BUSY_TX_RX || state == HAL_UART_STATE_BUSY_TX) {
-    } else {
+    if (HostPort_Poll()) {
+        // another host: it starts with a closed channel and an empty line
+        CanHacker_Close(&hcanhacker);
+        length = 0;
+        lineComplete = false;
+    }
 
-        osEvent event = osMessageGet(uartTxQueueHandle, osWaitForever);
-        if (event.status == osEventMessage) {
-            char *str = event.value.p;
-            int len = strlen(str);
-            if (len > 0) {
-                HAL_StatusTypeDef result = HAL_UART_Transmit_DMA(&huart1, (uint8_t*)str, len);
-                switch (result) {
-                    case HAL_OK: break;
-                    case HAL_ERROR:
-                        throwError("HAL_UART_Transmit_IT: error");
-                        break;
-                    case HAL_BUSY:
-                        throwError("HAL_UART_Transmit_IT: busy");
-                        break;
-                    case HAL_TIMEOUT:
-                        throwError("HAL_UART_Transmit_IT: timeout");
-                        break;
+    // room for the answers is kept free, so that frames never crowd them out
+    while (HostPort_TxFree() >= 8 * CANHACKER_CMD_MAX_LENGTH && CanBus_Receive(&frame)) {
+        CanHacker_Receive_CanMsg(&hcanhacker, &frame);
+    }
+
+    while (HostPort_TxFree() >= CANHACKER_CMD_MAX_LENGTH) {
+        if (!lineComplete) {
+            int c = HostPort_Read();
+            if (c < 0) {
+                return;
+            }
+            if (c != '\r' && c != '\n' && c != '\0') {
+                if (length < sizeof(line)) {
+                    line[length++] = c;
                 }
-            } else {
-                free(str);
+                continue;
             }
-        }
-    }
-}
-
-void HAL_UART_TxCpltCallback(UART_HandleTypeDef *huart) {
-    if (huart->pTxBuffPtr) {
-        free(huart->pTxBuffPtr);
-    }
-    txUart();
-}
-
-void startUartDmaReceive(UART_HandleTypeDef *huart, UART_DMA_RX_Buffer *uartRxBuffer) {
-    uartRxBuffer->readed = 0;
-    HAL_StatusTypeDef result = HAL_UART_Receive_DMA(huart, uartRxBuffer->buffer, UART_RX_BUFFER);
-    switch (result) {
-        case HAL_OK: break;
-        case HAL_ERROR: throwError("HAL_UART_Receive_DMA: error"); break;
-        case HAL_BUSY: throwError("HAL_UART_Receive_DMA: busy"); break;
-        case HAL_TIMEOUT: throwError("HAL_UART_Receive_DMA: timeout"); break;
-    }
-}
-
-void HAL_UART_RxCpltCallback(UART_HandleTypeDef *huart) {
-
-    if (huart->Instance == USART1) {
-        // switch buffer
-        uartRxBuffer[currentUartRxBuffer].filled = 1;
-        currentUartRxBuffer++;
-        currentUartRxBuffer %= UART_RX_BUFFERS_COUNT;
-        if (!uartRxBuffer[currentUartRxBuffer].readed) {
-            throwError("UART RX OVERRUN");
+            if (length == 0) {
+                continue;
+            }
+            if (length == sizeof(line)) {
+                CanHacker_Refuse(&hcanhacker);
+                length = 0;
+                continue;
+            }
+            line[length] = '\0';
+            lineComplete = true;
+            waitingSince = HAL_GetTick();
         }
 
-        startUartDmaReceive(huart, &uartRxBuffer[currentUartRxBuffer]);
-    }
-}
-
-void HAL_UART_ErrorCallback(UART_HandleTypeDef *huart) {
-    uint32_t code = huart->ErrorCode;
-    if (code & HAL_UART_ERROR_PE) { throwError("UART error: Parity error"); }
-    if (code & HAL_UART_ERROR_NE) { throwError("UART error: Noise error"); }
-    if (code & HAL_UART_ERROR_FE) { throwError("UART error: frame error"); }
-    if (code & HAL_UART_ERROR_ORE) { throwError("UART error: Overrun error"); }
-    if (code & HAL_UART_ERROR_DMA) { throwError("UART error: DMA error"); }
-    char str[80];
-    sprintf(str, "Uart error code: %X", (unsigned int)code);
-    throwError(str);
-}
-
-void HAL_CAN_TxCpltCallback(CAN_HandleTypeDef* hcan) {
-    printf("HAL_CAN_TxCpltCallback\n");
-    txCan();
-}
-
-void HAL_CAN_RxCpltCallback(CAN_HandleTypeDef* hcan) {
-    HAL_GPIO_TogglePin(GPIOC, GPIO_PIN_13);
-    CanRxMsgTypeDef *rxMsg = malloc(sizeof(CanRxMsgTypeDef));
-    memcpy(rxMsg, hcan->pRxMsg, sizeof(CanRxMsgTypeDef));
-
-    osMessagePut (canRxQueueHandle, (uint32_t)rxMsg, osWaitForever);
-    rxCan();
-}
-
-void HAL_CAN_ErrorCallback(CAN_HandleTypeDef *hcan) {
-    throwError("HAL_CAN_ErrorCallback");
-}
-
-void rxCan() {
-    HAL_StatusTypeDef result = HAL_CAN_Receive_IT(&hcan1, CAN_FIFO0);
-    switch (result) {
-        case HAL_OK: break;
-        case HAL_ERROR:
-            throwError("HAL_CAN_Receive_IT: error");
-            break;
-        case HAL_BUSY:
-            throwError("HAL_CAN_Receive_IT: busy");
-            break;
-        case HAL_TIMEOUT:
-            throwError("HAL_CAN_Receive_IT: timeout");
-            break;
-    }
-    switch (hcan1.ErrorCode) {
-        case HAL_CAN_ERROR_NONE: break;       /*!< No error             */
-        case HAL_CAN_ERROR_EWG:               /*!< EWG error            */
-        case HAL_CAN_ERROR_EPV:               /*!< EPV error            */
-        case HAL_CAN_ERROR_BOF:               /*!< BOF error            */
-        case HAL_CAN_ERROR_STF:               /*!< Stuff error          */
-        case HAL_CAN_ERROR_FOR:               /*!< Form error           */
-        case HAL_CAN_ERROR_ACK:               /*!< Acknowledgment error */
-        case HAL_CAN_ERROR_BR:                /*!< Bit recessive        */
-        case HAL_CAN_ERROR_BD:                /*!< LEC dominant         */
-        case HAL_CAN_ERROR_CRC:
-            throwError("RXCAN ERROR");
-            break;
-    }
-}
-
-void txCan() {
-    if (hcan1.State == HAL_CAN_STATE_READY && hcan1.txState == HAL_CAN_RXTX_STATE_READY) {
-
-        osEvent event = osMessageGet(canTxQueueHandle, osWaitForever);
-        if (event.status == osEventMessage) {
-            //memcpy(hcan.pTxMsg, event.value.p, sizeof(CanTxMsgTypeDef));
-            can1TxMessage = *(CanTxMsgTypeDef *)event.value.p;
-            HAL_StatusTypeDef result = HAL_CAN_Transmit_IT(&hcan1);
-            free(event.value.p);
-            switch (result) {
-                case HAL_OK: break;
-                case HAL_ERROR:
-                    throwError("HAL_CAN_Transmit_IT: error");
-                    break;
-                case HAL_BUSY:
-                    throwError("HAL_CAN_Transmit_IT: busy");
-                    break;
-                case HAL_TIMEOUT:
-                    throwError("HAL_CAN_Transmit_IT: timeout");
-                    break;
+        if (CanHacker_Receive_Cmd(&hcanhacker, line) == CANHACKER_QUEUE_FULL) {
+            // Leave the line and come back to it. USB holds the host back
+            // meanwhile, so a long burst of frames gets through whole. If the bus
+            // takes nothing, give up, or the host could not even close it.
+            if (!busStuck && HAL_GetTick() - waitingSince < QUEUE_WAIT_MS) {
+                return;
             }
-            switch (hcan1.ErrorCode) {
-                case HAL_CAN_ERROR_NONE: break;       /*!< No error             */
-                case HAL_CAN_ERROR_EWG:               /*!< EWG error            */
-                case HAL_CAN_ERROR_EPV:               /*!< EPV error            */
-                case HAL_CAN_ERROR_BOF:               /*!< BOF error            */
-                case HAL_CAN_ERROR_STF:               /*!< Stuff error          */
-                case HAL_CAN_ERROR_FOR:               /*!< Form error           */
-                case HAL_CAN_ERROR_ACK:               /*!< Acknowledgment error */
-                case HAL_CAN_ERROR_BR:                /*!< Bit recessive        */
-                case HAL_CAN_ERROR_BD:                /*!< LEC dominant         */
-                case HAL_CAN_ERROR_CRC:
-                    throwError("TXCAN error advanced");
-                    break;
-            }
+            busStuck = true;
+            CanHacker_Refuse(&hcanhacker);
+        } else {
+            busStuck = false;
         }
-    } else {
-        //printf("State is %d\n", hcan1.State);
-        //throwError("State");
+        length = 0;
+        lineComplete = false;
     }
-}
-
-void transmitErrorMessage(char *message) {
-    int len = strlen((char *)message);
-    char *str = malloc(len+3);
-    memcpy(str, message, len);
-    str[len] = '\r';
-    str[len+1] = '\n';
-    str[len+2] = '\0';
-
-
-    osMessagePut (uartTxQueueHandle, (uint32_t)str, osWaitForever);
-    txUart();
-
-    return;
-}
-
-void gotoNextBufferToRead() {
-    if (currentUartRxBufferToRead != currentUartRxBuffer) {
-        currentUartRxBufferToRead++;
-        currentUartRxBufferToRead %= UART_RX_BUFFERS_COUNT;
-    }
-}
-
-int processUartDmaBuffer(UART_HandleTypeDef *huart, UART_DMA_RX_Buffer *uartRxBuffer) {
-    int itemsProcessed = 0;
-
-    if (uartRxBuffer->readed) {
-        return itemsProcessed;
-    }
-
-    int dmaOffset;
-    if (uartRxBuffer->filled) {
-        dmaOffset = UART_RX_BUFFER;
-    } else {
-        dmaOffset = huart->RxXferSize - huart->hdmarx->Instance->CNDTR;
-    }
-    int bytesReady = dmaOffset - uartRxBuffer->offset;
-
-    if (bytesReady > 0) {
-
-        while(uartRxBuffer->offset < dmaOffset) {
-            uint8_t c = uartRxBuffer->buffer[uartRxBuffer->offset];
-            switch (c) {
-                case '\0':
-                case '\r':
-                case '\n':
-                    if (uartLineIndex > 0) {
-                        uartLine[uartLineIndex++] = '\0';
-                        /*uint8_t *str = malloc(uartLineIndex);
-                        memcpy(str, uartLine, uartLineIndex);*/
-
-                        CanHacker_Receive_Cmd(&hcanhacker, uartLine);
-
-                        uartLineIndex = 0;
-                        /*osStatus status = osMessagePut(uartRxQueueHandle, (uint32_t)str, osWaitForever);
-                        switch (status) {
-                            case osOK:
-                                break;
-                            default:
-                                throwError("Error put to queue");
-                                break;
-                        }*/
-                    }
-                    break;
-                default:
-                    uartLine[uartLineIndex++] = c;
-                    break;
-            }
-
-            uartRxBuffer->offset++;
-        }
-
-        itemsProcessed++;
-    }
-
-    if (uartRxBuffer->offset >= UART_RX_BUFFER) {
-        uartRxBuffer->readed = 1;
-        uartRxBuffer->offset = 0;
-        uartRxBuffer->filled = 0;
-
-        gotoNextBufferToRead();
-    }
-
-    return itemsProcessed;
-}
-
-void CanHacker_ErrorCallback(CanHacker_HandleTypeDef *canhacker, char *message) {
-    throwError(message);
-}
-
-void CanHacker_CanTxMsgReadyCallback(CanHacker_HandleTypeDef *canhacker, CanTxMsgTypeDef *txMsg) {
-    CanTxMsgTypeDef *txMsgQ = malloc(sizeof(CanTxMsgTypeDef));
-    memcpy(txMsgQ, txMsg, sizeof(CanTxMsgTypeDef));
-
-    osMessagePut (canTxQueueHandle, (uint32_t)txMsgQ, osWaitForever);
-    txCan();
-
-    return;
-}
-
-void CanHacker_UartMsgReadyCallback(CanHacker_HandleTypeDef *canhacker, uint8_t *line) {
-    int len = strlen((char *)line);
-    char *str = malloc(len+1);
-    memcpy(str, line, len+1);
-    osMessagePut (uartTxQueueHandle, (uint32_t)str, osWaitForever);
-    txUart();
-}
-
-uint32_t CanHacker_GetTimestampCallback(CanHacker_HandleTypeDef *canhacker) {
-    return htim6.Instance->CNT;
-}
-
-void CanHacker_StartTimerCallback(CanHacker_HandleTypeDef *canhacker) {
-    HAL_TIM_Base_Start(&htim6);
-}
-
-void CanHacker_StopTimerCallback(CanHacker_HandleTypeDef *canhacker) {
-    HAL_TIM_Base_Stop(&htim6);
 }
 
 /* USER CODE END 4 */
@@ -706,49 +405,15 @@ void CanHacker_StopTimerCallback(CanHacker_HandleTypeDef *canhacker) {
 void StartDefaultTask(void const * argument)
 {
   /* init code for USB_DEVICE */
-  //MX_USB_DEVICE_Init();
+  MX_USB_DEVICE_Init();
 
   /* USER CODE BEGIN 5 */
-    rxCan();
-
-    /* Infinite loop */
     for(;;)
     {
-        int itemsProcessed = 0;
-
-        osEvent canEvent = osMessageGet(canRxQueueHandle, osWaitForever);
-        if (canEvent.status == osEventMessage) {
-
-            CanHacker_Receive_CanMsg(&hcanhacker, (CanRxMsgTypeDef *)canEvent.value.p);
-            free(canEvent.value.p);
-
-            itemsProcessed++;
-        }
-
-        // sleep only when nothing to do
-        if (!itemsProcessed) {
-            osDelay(1);
-        }
+        serveHost();
+        osDelay(1);
     }
   /* USER CODE END 5 */ 
-}
-
-/* StartUartRxDmaTask function */
-void StartUartRxDmaTask(void const * argument)
-{
-  /* USER CODE BEGIN StartUartRxDmaTask */
-
-    currentUartRxBuffer = 0;
-    currentUartRxBufferToRead = 0;
-    startUartDmaReceive(&huart1, &uartRxBuffer[currentUartRxBuffer]);
-
-    for(;;) {
-        int itemsProcessed = processUartDmaBuffer(&huart1, &uartRxBuffer[currentUartRxBufferToRead]);
-        if (!itemsProcessed) {
-            osDelay(1);
-        }
-    }
-  /* USER CODE END StartUartRxDmaTask */
 }
 
 #ifdef USE_FULL_ASSERT
@@ -765,7 +430,7 @@ void assert_failed(uint8_t* file, uint32_t line)
   /* USER CODE BEGIN 6 */
   /* User can add his own implementation to report the file name and line number,
     ex: printf("Wrong parameters value: file %s on line %d\r\n", file, line) */
-    printf("Wrong parameters value: file %s on line %d\r\n", (char *)file, (int *)line);
+    printf("Wrong parameters value: file %s on line %d\r\n", (char *)file, (int)line);
   /* USER CODE END 6 */
 
 }

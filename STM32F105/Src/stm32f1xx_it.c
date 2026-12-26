@@ -37,6 +37,7 @@
 #include "cmsis_os.h"
 
 /* USER CODE BEGIN 0 */
+#include "can_bus.h"
 
 /* USER CODE END 0 */
 
@@ -108,6 +109,8 @@ void DMA1_Channel5_IRQHandler(void)
 void CAN1_TX_IRQHandler(void)
 {
   /* USER CODE BEGIN CAN1_TX_IRQn 0 */
+  CanBus_TxIRQHandler();
+  return; /* the HAL handler below would work on the same registers */
 
   /* USER CODE END CAN1_TX_IRQn 0 */
   HAL_CAN_IRQHandler(&hcan1);
@@ -122,6 +125,8 @@ void CAN1_TX_IRQHandler(void)
 void CAN1_RX0_IRQHandler(void)
 {
   /* USER CODE BEGIN CAN1_RX0_IRQn 0 */
+  CanBus_RxIRQHandler();
+  return; /* the HAL handler below would work on the same registers */
 
   /* USER CODE END CAN1_RX0_IRQn 0 */
   HAL_CAN_IRQHandler(&hcan1);

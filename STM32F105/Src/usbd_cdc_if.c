@@ -33,6 +33,7 @@
 /* Includes ------------------------------------------------------------------*/
 #include "usbd_cdc_if.h"
 /* USER CODE BEGIN INCLUDE */
+#include "host_port.h"
 /* USER CODE END INCLUDE */
 
 /** @addtogroup STM32_USB_OTG_DEVICE_LIBRARY
@@ -59,7 +60,7 @@
 /* USER CODE BEGIN PRIVATE DEFINES  */
 /* Define size for the receive and transmit buffer over CDC */
 /* It's up to user to redefine and/or remove those define */
-#define APP_RX_DATA_SIZE  4
+#define APP_RX_DATA_SIZE  CDC_DATA_FS_OUT_PACKET_SIZE
 #define APP_TX_DATA_SIZE  4
 /* USER CODE END PRIVATE DEFINES */
 /**
@@ -91,6 +92,8 @@ uint8_t UserTxBufferFS[APP_TX_DATA_SIZE];
 /* Handle for USB Full Speed IP */
   USBD_HandleTypeDef  *hUsbDevice_0;
 /* USER CODE BEGIN PRIVATE_VARIABLES  */
+/* What the host sets is only stored, for it to read back. */
+static uint8_t lineCoding[7] = { 0x00, 0xC2, 0x01, 0x00, 0, 0, 8 }; /* 115200 8N1 */
 /* USER CODE END  PRIVATE VARIABLES */
 
 /**
@@ -145,6 +148,7 @@ static int8_t CDC_Init_FS(void)
   /* Set Application Buffers */
   USBD_CDC_SetTxBuffer(hUsbDevice_0, UserTxBufferFS, 0);
   USBD_CDC_SetRxBuffer(hUsbDevice_0, UserRxBufferFS);
+  HostPort_UsbConfigured();
   return (USBD_OK);
   /* USER CODE END 3 */ 
 }
@@ -213,11 +217,11 @@ static int8_t CDC_Control_FS  (uint8_t cmd, uint8_t* pbuf, uint16_t length)
   /* 6      | bDataBits  |   1   | Number Data bits (5, 6, 7, 8 or 16).          */
   /*******************************************************************************/
   case CDC_SET_LINE_CODING:   
-	
+    if (length == sizeof(lineCoding)) memcpy(lineCoding, pbuf, sizeof(lineCoding));
     break;
 
   case CDC_GET_LINE_CODING:     
-
+    memcpy(pbuf, lineCoding, sizeof(lineCoding));
     break;
 
   case CDC_SET_CONTROL_LINE_STATE:
@@ -254,6 +258,11 @@ static int8_t CDC_Control_FS  (uint8_t cmd, uint8_t* pbuf, uint16_t length)
 static int8_t CDC_Receive_FS (uint8_t* Buf, uint32_t *Len)
 {
   /* USER CODE BEGIN 6 */
+  /* Without this call the host's next packet is never taken. */
+  if (HostPort_UsbReceived(Buf, *Len))
+  {
+    USBD_CDC_ReceivePacket(hUsbDevice_0);
+  }
   return (USBD_OK);
   /* USER CODE END 6 */ 
 }

@@ -38,6 +38,8 @@
 
 /* Private define ------------------------------------------------------------*/
 
+#define LED_Pin GPIO_PIN_13
+#define LED_GPIO_Port GPIOC
 #define TJA_EN_Pin GPIO_PIN_5
 #define TJA_EN_GPIO_Port GPIOB
 #define TJA_STB_Pin GPIO_PIN_6

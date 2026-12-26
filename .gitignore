@@ -4,3 +4,6 @@
 *-backups/
 fp-info-cache
 *.kicad_prl
+
+# Firmware build
+STM32F105/build/
