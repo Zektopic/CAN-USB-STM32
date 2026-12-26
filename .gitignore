@@ -1,3 +1,6 @@
 *.epf
 *.s#*
 *.b#*
+*-backups/
+fp-info-cache
+*.kicad_prl
